@@ -65,11 +65,26 @@ function fromImages(items) {
   return { demo: false, series, model: null }
 }
 
+// Optional [label number, end triangle] pairs that split a layer into named parts.
+function fromParts(items, triangles) {
+  check(Array.isArray(items) && size(items.length, 64))
+  let last = 0
+  const parts = items.map((item) => {
+    check(Array.isArray(item) && item.length === 2)
+    const [code, stop] = item
+    check(size(code, 100) && size(stop, triangles) && stop >= last)
+    last = stop
+    return [code, stop]
+  })
+  check(last === triangles)
+  return parts
+}
+
 function fromMeshes(layers) {
   check(Array.isArray(layers) && layers.length === 4)
   let triangles = 0,
     vertices = 0
-  const mesh = layers.map(({ verts, faces }) => {
+  const mesh = layers.map(({ verts, faces, parts }) => {
     check(
       typeof verts === 'string' &&
         typeof faces === 'string' &&
@@ -82,7 +97,8 @@ function fromMeshes(layers) {
     check(vertices <= 600000 && triangles <= 1000000 && v.length % 3 === 0 && f.length % 3 === 0)
     check(v.every((n) => Number.isFinite(n) && Math.abs(n) < 1000) && f.every((i) => i < v.length / 3))
     check(!v.length === !f.length)
-    return { verts: v, faces: f }
+    if (parts === undefined) return { verts: v, faces: f }
+    return { verts: v, faces: f, parts: fromParts(parts, f.length / 3) }
   })
   check(triangles > 0)
   return { demo: false, series: [], model: () => mesh }

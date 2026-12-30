@@ -3,7 +3,8 @@
   "private": true,
   "scripts": {
     "install-browser": "playwright install chromium",
-    "test": "node viewer.cjs"
+    "test": "node viewer.cjs",
+    "test-auto": "node auto.cjs"
   },
   "devDependencies": {
     "playwright": "1.65.2"

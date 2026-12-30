@@ -5,6 +5,7 @@ import { createModelSession, mountModel } from './model.js'
 
 import { demoStudy } from './demo.js'
 import { readLocal } from './import.js'
+import { createLibrary } from './library.js'
 
 const $ = (s) => document.querySelector(s),
   $$ = (s) => [...document.querySelectorAll(s)]
@@ -83,14 +84,21 @@ function btn(key, label = true, extra = '') {
     '</button>'
   )
 }
-function openStudy(next) {
+function openStudy(next, view) {
   pause()
+  // A finished model joins images that are already open. Keep their state and measurements.
+  const joined = study?.series.length && next.series === study.series
   study = next
   modelSession = createModelSession()
+  if (joined) {
+    tab = view || tab
+    render()
+    return
+  }
   active = 0
   order = compare = collapsed = false
   tool = 'scroll'
-  tab = study.series.length ? 'images' : 'model'
+  tab = view || (study.series.length ? 'images' : 'model')
   if (study.demo && location.hash === '#model') tab = 'model'
   series = (number) => study.series.find((s) => s.number === number)
   const [first, second = first] = study.series
@@ -105,7 +113,7 @@ function render() {
   }
   panes.forEach((p) => p.destroy())
   panes = []
-  const open = t('Open file', 'Datei öffnen')
+  const open = library.enabled ? library.title : t('Open file', 'Datei öffnen')
   const switchLanguage = t('Switch to German', 'Auf Englisch wechseln')
   root.dataset.view = tab
   root.innerHTML = `
@@ -136,7 +144,8 @@ function render() {
     $('.language').focus()
   }
   $('[data-id=help]').onclick = help
-  $('.open-file').onclick = openDialog
+  $('.open-file').onclick = library.enabled ? library.openDialog : openDialog
+  library.refresh()
   if (tab === 'images') viewer()
   if (tab === 'model') cleanModel = mountModel($('#view'), lang, modelSession, study)
 }
@@ -366,6 +375,7 @@ function syncFull() {
 document.addEventListener('fullscreenchange', syncFull)
 function showDialog(title, html) {
   pause()
+  if (dialog.open) dialog.close()
   dialog.innerHTML =
     '<div class="modalTitle"><h2 id="modalTitle">' +
     title +
@@ -518,4 +528,15 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) pause()
 })
-openStudy(demoStudy())
+// Without automatic mode on the server, everything below comes down to opening the demo.
+const library = createLibrary({
+  strip: $('#job'),
+  dialog,
+  language: () => lang,
+  currentStudy: () => study,
+  openStudy,
+  showDialog,
+  openFile: openDialog,
+})
+if (!(await library.connect())) openStudy(demoStudy())
+library.resume()

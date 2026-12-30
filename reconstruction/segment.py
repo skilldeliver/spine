@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import multiprocessing
 import os
 import shutil
 import sys
@@ -143,6 +144,8 @@ def predict(root):
     from bounded import enable
     from totalspineseg.inference import inference
 
+    # TotalSpineSeg starts workers after PyTorch has created threads. Forking then can deadlock.
+    multiprocessing.set_start_method("spawn", force=True)
     torch.set_num_threads(6)
     torch.set_num_interop_threads(1)
     original = enable()

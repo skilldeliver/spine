@@ -4,6 +4,8 @@
 
 Turn one MRI series into a `.spine-model.json` file you can open in Spine. Two passes of [TotalSpineSeg](https://github.com/neuropoly/totalspineseg) label the anatomy on your CPU. The browser displays the resulting surfaces without running the neural networks.
 
+To run all of this from the browser, see [Reconstruct from the browser](../README.md#reconstruct-from-the-browser). The steps below run each part by hand.
+
 After [setup](#set-up-the-optional-tools), start with the files you have.
 
 | Input | First step | Model downloads |
@@ -39,9 +41,22 @@ python -m pip install -r reconstruction/requirements.txt
 
 Use a dedicated environment. The upstream trainer installer writes a trainer module into the environment's nnU-Net package. The [requirements](requirements.txt) pin the direct dependencies used for the CPU workflow. Package availability varies by platform.
 
+### Or use Docker
+
+The [Dockerfile](Dockerfile) contains the same pinned dependencies with CPU-only PyTorch. Put the weights and data in a private folder outside Git, here `~/spine-3d`.
+
+```sh
+docker build -t spine-3d --build-arg UID=$(id -u) reconstruction
+docker run --rm --init --network none --shm-size 2g \
+  -v "$PWD":/app:ro -v ~/spine-3d:/data spine-3d \
+  python reconstruction/segment.py --weights /data/weights --input /data/scan.nii.gz /data/prediction
+```
+
+Run the other scripts the same way. Under rootless Docker add `--user 0:0`, which maps to your own account on the host.
+
 ### Download the models for segmentation
 
-If you already have compatible two-stage labels, skip to [Build the surfaces](#build-the-surfaces). Otherwise download **both ZIPs** from the [official TotalSpineSeg r20260730 release](https://github.com/neuropoly/totalspineseg/releases/tag/r20260730). Put them in `../weights` and keep their original names.
+If you already have compatible two-stage labels, skip to [Build the surfaces](#build-the-surfaces). Otherwise download **both ZIPs** from the [official TotalSpineSeg r20260730 release](https://github.com/neuropoly/totalspineseg/releases/tag/r20260730). Put them in `../weights` and keep their original names, or let `python reconstruction/get_weights.py ../weights` download and verify them.
 
 - `Dataset101_TotalSpineSeg_step1_r20260730.zip`
 - `Dataset102_TotalSpineSeg_step2_r20260730.zip`
@@ -82,6 +97,10 @@ python serve.py
 ```
 
 Choose **Open file → Choose file** and open `../private/surfaces/model.spine-model.json`. The browser reads the file locally. Keep all files under `../private` out of Git.
+
+Add `--smooth` to also write `model-smooth.spine-model.json`, a better looking copy with small detached specks reduced. Where the scan ends inside a structure, it closes the cut with a flat surface. That cap is not anatomy. `smooth.json` records how far each surface moved. Use it for display only and check anything unexpected against `model.spine-model.json`. It cannot be combined with `--exclude`.
+
+Both files carry the predicted label numbers, so the viewer can name each vertebra and disc. The names are predictions. Counting errors shift every level.
 
 This path expects background 0, cord 1, canal 2, vertebrae 11–50 and discs 63–100. When label 2 is present, the canal envelope includes the cord. Without label 2, the canal layer stays empty.
 

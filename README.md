@@ -21,8 +21,29 @@ python3 serve.py
 On Windows, run `py -3 serve.py`. The viewer opens at [127.0.0.1:8791](http://127.0.0.1:8791/). If the port is busy, add `--port 9000`. Keep the terminal open while using Spine. Press Ctrl+C to stop the server.
 
 - **Images** — Press Space to play or pause. Choose **Compare**, click a pane, then select a series. Use **Window** to adjust contrast.
-- **3D model** — Drag to rotate, scroll to zoom and Shift-drag to pan. Try hiding the vertebrae or adjusting layer opacity. Saved views last until you reload or open another file.
+- **3D model** — Drag to rotate, scroll to zoom and Shift-drag to pan. Try hiding the vertebrae or adjusting layer opacity. In models from the reconstruction pipeline, point at a part to see its name, click to keep the label, or choose **Show names** to list all vertebrae beside the model. Saved views last until you reload or open another file.
 - **Help** — Select **?** for shortcuts. The toolbar also switches between English and German.
+
+## Reconstruct from the browser
+
+With Docker, Spine can do the whole job itself. Point it at a folder of MRI files, pick the scan folder in the browser, and it finds a suitable series, shows the images, builds the 3D model and opens it.
+
+```sh
+export SPINE_SCANS=/path/to/your/scans   # mounted read-only
+export SPINE_USER="$(id -u):$(id -g)"    # under rootless Docker use 0:0
+mkdir -p ~/spine-3d                      # private folder for models and results
+docker compose build --build-arg UID="$(id -u)"
+docker compose run --rm weights          # once, downloads about 2 GB
+docker compose up -d viewer
+```
+
+Open [127.0.0.1:8791](http://127.0.0.1:8791/), choose **Open scan**, go to the folder and select **Use this folder**. Finished results stay in `~/spine-3d/results` and reopen without recomputing. Stop the service with `docker compose down`. To keep the settings, put the two `SPINE_` lines without `export` in a file named `.env` next to `compose.yaml`. Git ignores it. Write plain values there, such as `SPINE_USER=1000:1000`.
+
+If the page says that the AI models are missing, run the `weights` command again. Images still open without them.
+
+It reads uncompressed MR DICOM, including Enhanced multi-frame files and complete hospital CDs. A model needs a sagittal series. The service can take up to 11 GB of memory while it segments.
+
+> The service listens on your computer only. The browser can browse folders below `SPINE_SCANS` and nothing else, and the source files are never changed. Results are not anonymized. Other programs and accounts on the same computer can reach the service while it runs. The container shares the host network so that the page can reach it.
 
 ## Open your own files
 
@@ -66,6 +87,13 @@ python tools/convert_dicom.py ../private/series ../private/images.spine-study.js
 ```
 
 Use classic, uncompressed, single-frame MR DICOM files from one study. The reader checks for a consistent, nonempty patient ID and omits it from the export. It skips `.DS_Store` and `Thumbs.db`. Move other unrelated files out of the folder.
+
+Some scanners and hospital CDs store a whole series in one Enhanced (multi-frame) file. Split those first, then convert the new folder. The splitter ignores other files on the CD and leaves out names, IDs and dates. For 3D reconstruction, use one of the series folders it creates.
+
+```sh
+python tools/split_enhanced.py ../private/cd ../private/slices
+python tools/convert_dicom.py ../private/slices ../private/images.spine-study.json
+```
 
 <details>
 <summary>Supported DICOM formats and limits</summary>

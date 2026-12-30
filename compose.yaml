@@ -1,0 +1,36 @@
+# Automatic reconstruction in one container. Set the folder that holds your scans, then:
+#   docker compose run --rm weights   (once, downloads about 2 GB)
+#   docker compose up -d              (open http://127.0.0.1:8791)
+#
+# SPINE_SCANS  folder with your MRI files, mounted read-only (required)
+# SPINE_HOME   private folder for models and results, outside Git and cloud sync
+# SPINE_USER   0:0 under rootless Docker, which maps to your own account. Otherwise your uid:gid.
+x-spine: &spine
+  build: reconstruction
+  image: spine-3d
+  init: true
+  user: ${SPINE_USER:-1000:1000}
+  working_dir: /app
+
+services:
+  viewer:
+    <<: *spine
+    command: >
+      python serve.py --no-browser
+      --data /scans --results /data/results --weights /data/weights
+    # The server listens on 127.0.0.1 only, so it needs the host's loopback interface.
+    network_mode: host
+    shm_size: 2g
+    mem_limit: 11g
+    volumes:
+      - .:/app:ro
+      - ${SPINE_SCANS:?Set SPINE_SCANS to the folder with your MRI files}:/scans:ro
+      - ${SPINE_HOME:-~/spine-3d}:/data
+
+  weights:
+    <<: *spine
+    profiles: [setup]
+    command: python reconstruction/get_weights.py /data/weights
+    volumes:
+      - .:/app:ro
+      - ${SPINE_HOME:-~/spine-3d}:/data
