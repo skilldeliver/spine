@@ -1,6 +1,7 @@
 import { ic as icon } from './icons.js'
 import { createGpuRenderer } from './model-gpu.js'
 import { bindModelControls } from './model-controls.js'
+import { listParts, partName, pickPart, placeLabels } from './model-names.js'
 import { studyHeading, zoomControl } from './ui.js'
 
 const colors = [
@@ -30,6 +31,8 @@ export function createModelSession() {
     removed: null,
     next: 1,
     page: 'saved',
+    names: false,
+    part: null,
   }
 }
 
@@ -200,10 +203,11 @@ const labels = {
     view: 'View',
     views: ['Front', 'Side', 'Back'],
     reset: 'Reset view',
+    labels: 'Show names',
     zoomIn: 'Zoom in',
     zoomOut: 'Zoom out',
-    guide: 'Drag to rotate · Scroll to zoom · Shift + drag to pan',
-    touch: 'Drag to rotate · Pinch to zoom',
+    guide: 'Point at a part to name it · Drag to rotate · Scroll to zoom · Shift + drag to pan',
+    touch: 'Tap a part to name it · Drag to rotate · Pinch to zoom',
     keys: '3D model. Use arrow keys to rotate, plus and minus to zoom, and Home to reset.',
     notice: 'About the model',
     details:
@@ -221,10 +225,12 @@ const labels = {
     view: 'Ansicht',
     views: ['Vorne', 'Seite', 'Hinten'],
     reset: 'Zurücksetzen',
+    labels: 'Namen zeigen',
     zoomIn: 'Vergrößern',
     zoomOut: 'Verkleinern',
-    guide: 'Ziehen zum Drehen · Scrollen zum Zoomen · Umschalt + Ziehen zum Verschieben',
-    touch: 'Ziehen zum Drehen · Mit zwei Fingern zoomen',
+    guide:
+      'Zeigen zum Benennen · Ziehen zum Drehen · Scrollen zum Zoomen · Umschalt + Ziehen zum Verschieben',
+    touch: 'Tippen zum Benennen · Ziehen zum Drehen · Mit zwei Fingern zoomen',
     keys: '3D-Modell. Pfeiltasten zum Drehen, Plus und Minus zum Zoomen und Pos1 zum Zurücksetzen.',
     notice: 'Über das Modell',
     details:
@@ -312,10 +318,11 @@ export function mountModel(container, lang, session, { model, demo }) {
   const layers = model()
   const available = layers.map((layer) => Boolean(layer.faces.length))
   const viewer = createSurfaceRenderer(layers)
-  let observer, frame, busyTimer
+  let observer, frame, naming, busyTimer
   function cleanup() {
     observer?.disconnect()
     cancelAnimationFrame(frame)
+    cancelAnimationFrame(naming)
     clearTimeout(busyTimer)
     viewer?.dispose()
     root.remove()
@@ -345,8 +352,10 @@ export function mountModel(container, lang, session, { model, demo }) {
  </div>
  <div class="sr3d-stage stage">
   <canvas tabindex="0" aria-label="${text.keys}"></canvas>
+  <div class="sr3d-names"><svg aria-hidden="true"></svg><output></output></div>
   <div class="sr3d-tools">
    ${zoomControl(text)}
+   <button type="button" class="sr3d-label">${text.labels}</button>
    <button type="button" class="sr3d-reset">${icon('reset')}${text.reset}</button>
   </div>
   <div class="sr3d-hint"><span>${text.guide}</span><span>${text.touch}</span></div>
@@ -356,8 +365,33 @@ export function mountModel(container, lang, session, { model, demo }) {
   const toggles = [...root.querySelectorAll('.sr3d-toggles button')]
   toggles.forEach((b, i) => b.style.setProperty('--layer', 'rgb(' + colors[i].join(',') + ')'))
   const views = [...root.querySelectorAll('.sr3d-views button')]
-  const [minus, plus, reset] = root.querySelectorAll('.sr3d-tools button')
-  const readout = root.querySelector('output')
+  const [minus, plus] = root.querySelectorAll('.sr3d-tools button')
+  const reset = root.querySelector('.sr3d-reset')
+  const readout = root.querySelector('.sr3d-tools output')
+  const overlay = root.querySelector('.sr3d-names')
+  const tip = overlay.querySelector('output')
+  const nameToggle = root.querySelector('.sr3d-label')
+  const parts = listParts(layers)
+  const fullName = (part) => partName(part.code, lang)?.full || text.names[part.layer]
+  // Vertebrae can be labeled together. Every other part gets its tag when selected.
+  const tags = parts.map((part) => {
+    const tag = document.createElement('span')
+    tag.textContent = partName(part.code, lang)?.short || text.names[part.layer]
+    tag.hidden = true
+    overlay.append(tag)
+    const [line, path, dot] = ['g', 'path', 'circle'].map((name) =>
+      document.createElementNS('http://www.w3.org/2000/svg', name),
+    )
+    dot.setAttribute('r', 3.5)
+    line.append(path, dot)
+    line.style.display = 'none'
+    overlay.querySelector('svg').append(line)
+    return { tag, line }
+  })
+  const named = parts.map((part) => part.layer === 0 && part.code > 0)
+  nameToggle.hidden = !named.some(Boolean)
+  let hover = null,
+    press = null
   const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n))
   const pointers = new Map()
   const state = session.current
@@ -415,6 +449,65 @@ export function mountModel(container, lang, session, { model, demo }) {
       canvas.height = H
     }
     viewer.draw(context, W, H, state, groups)
+    placeNames(w, h)
+  }
+  function placeNames(w, h) {
+    overlay.style.height = h + 'px'
+    const unit = fit(w, h)
+    const wanted = parts.flatMap((_, i) => (session.part === i || (session.names && named[i]) ? [i] : []))
+    tags.forEach(({ tag, line }, i) => {
+      tag.hidden = !wanted.includes(i)
+      line.style.display = 'none'
+    })
+    const placed = placeLabels(parts, wanted, state, {
+      w,
+      h,
+      scale: unit * state.zoom * 1.1,
+      x: w / 2 + state.panX * unit,
+      y: h / 2 + state.panY * unit,
+      widths: tags.map(({ tag }) => tag.offsetWidth),
+    })
+    for (const { tag } of tags) tag.hidden = true
+    for (const { index, side, anchor, x, y } of placed) {
+      const { tag, line } = tags[index]
+      const selected = session.part === index
+      tag.hidden = false
+      tag.classList.toggle('selected', selected)
+      tag.classList.toggle('before', side < 0)
+      tag.style.left = x + 'px'
+      tag.style.top = y + 'px'
+      line.style.display = ''
+      line.classList.toggle('active', selected)
+      line.firstChild.setAttribute('d', `M${x - side * 4} ${y}L${x - side * 16} ${y}L${anchor.join(' ')}`)
+      line.lastChild.setAttribute('cx', anchor[0])
+      line.lastChild.setAttribute('cy', anchor[1])
+    }
+    const part = hover && !pointers.size ? partAt(hover) : -1
+    tip.hidden = part < 0
+    if (part < 0) return
+    tip.textContent = fullName(parts[part])
+    tip.style.left = clamp(hover[0], 60, Math.max(60, w - 60)) + 'px'
+    tip.style.top = Math.max(hover[1], 44) + 'px'
+  }
+  function partAt([px, py]) {
+    const w = canvas.clientWidth,
+      h = canvas.clientHeight
+    const unit = fit(w, h),
+      s = unit * state.zoom * 1.1
+    const x = (px - w / 2 - state.panX * unit) / s,
+      y = -(py - h / 2 - state.panY * unit) / s
+    return parts.indexOf(pickPart(layers, parts, state, x, y))
+  }
+  // Only the overlay changes while pointing, so leave the rendered surface alone.
+  function refreshNames() {
+    naming ||= requestAnimationFrame(() => {
+      naming = 0
+      placeNames(canvas.clientWidth, canvas.clientHeight)
+    })
+  }
+  function local(e) {
+    const box = canvas.getBoundingClientRect()
+    return [e.clientX - box.left, e.clientY - box.top]
   }
   function refresh(interactive = false) {
     if (interactive) {
@@ -438,6 +531,7 @@ export function mountModel(container, lang, session, { model, demo }) {
       )
     })
     views.forEach((b, i) => b.setAttribute('aria-pressed', String(i === view)))
+    nameToggle.setAttribute('aria-pressed', String(session.names))
     readout.textContent = Math.round(zoom * 100) + '%'
     minus.disabled = zoom <= 0.5
     plus.disabled = zoom >= 4
@@ -485,14 +579,27 @@ export function mountModel(container, lang, session, { model, demo }) {
   minus.onclick = () => adjust(1 / 1.2)
   plus.onclick = () => adjust(1.2)
   reset.onclick = () => preset(0)
+  nameToggle.onclick = () => {
+    session.names = !session.names
+    sync()
+    refreshNames()
+  }
   canvas.onpointerdown = (e) => {
     if (e.button !== 0) return
     canvas.setPointerCapture(e.pointerId)
     pointers.set(e.pointerId, [e.clientX, e.clientY])
+    press = pointers.size === 1 ? [e.clientX, e.clientY] : null
+    refreshNames()
   }
   canvas.onpointermove = (e) => {
     const prev = pointers.get(e.pointerId)
-    if (!prev) return
+    hover = e.pointerType === 'touch' ? null : local(e)
+    if (!prev) {
+      refreshNames()
+      return
+    }
+    // A press that travels is a rotation, not a selection.
+    if (press && Math.hypot(e.clientX - press[0], e.clientY - press[1]) > 5) press = null
     const dx = e.clientX - prev[0],
       dy = e.clientY - prev[1]
     pointers.set(e.pointerId, [e.clientX, e.clientY])
@@ -506,10 +613,24 @@ export function mountModel(container, lang, session, { model, demo }) {
       pan(dx, dy)
     } else if (pointers.size === 1) rotate(dx * 0.012, dy * 0.012)
   }
-  canvas.onpointerup =
-    canvas.onpointercancel =
-    canvas.onlostpointercapture =
-      (e) => pointers.delete(e.pointerId)
+  canvas.onpointerup = (e) => {
+    pointers.delete(e.pointerId)
+    if (press) {
+      const part = partAt(local(e))
+      session.part = part < 0 || part === session.part ? null : part
+    }
+    press = null
+    refreshNames()
+  }
+  canvas.onpointercancel = canvas.onlostpointercapture = (e) => {
+    pointers.delete(e.pointerId)
+    press = null
+    refreshNames()
+  }
+  canvas.onpointerleave = () => {
+    hover = null
+    refreshNames()
+  }
   canvas.addEventListener(
     'wheel',
     (e) => {

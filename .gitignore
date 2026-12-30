@@ -10,6 +10,7 @@
 !/README.md
 !/docs/demo.mp4
 !/docs/preview.png
+!/reconstruction/Dockerfile
 !/reconstruction/README.md
 !/reconstruction/bounded.py
 !/reconstruction/check_inference.py
@@ -25,11 +26,13 @@
 !/tests/test_convert.py
 !/tests/test_labels.py
 !/tests/test_prepare.py
+!/tests/test_split.py
 !/tests/viewer.cjs
 !/tools/convert_dicom.py
 !/tools/convert_labels.py
 !/tools/private_output.py
 !/tools/requirements.txt
+!/tools/split_enhanced.py
 !/web/app.css
 !/web/app.js
 !/web/demo-model.js
@@ -42,6 +45,7 @@
 !/web/logo.svg
 !/web/model-controls.js
 !/web/model-gpu.js
+!/web/model-names.js
 !/web/model.css
 !/web/model.js
 !/web/pane.js

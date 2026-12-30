@@ -222,6 +222,68 @@
 .sr3d-stage canvas:active {
   cursor: grabbing;
 }
+/* Names sit above the canvas and never intercept rotation or zoom gestures. */
+.sr3d-stage {
+  position: relative;
+}
+.sr3d-names {
+  position: absolute;
+  inset: 0 0 auto;
+  overflow: hidden;
+  pointer-events: none;
+}
+.sr3d-names svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.sr3d-names path {
+  fill: none;
+  stroke: var(--sub);
+  stroke-width: 1.25;
+}
+.sr3d-names circle {
+  fill: var(--ink);
+  stroke: var(--base);
+  stroke-width: 1.5;
+}
+.sr3d-names .active path {
+  stroke: var(--accent);
+}
+.sr3d-names .active circle {
+  fill: var(--accent);
+}
+.sr3d-names > :is(span, output) {
+  position: absolute;
+  transform: translateY(-50%);
+  padding: 2px var(--sm);
+  border-radius: var(--radius-sm);
+  background: rgb(10 16 22 / 78%);
+  color: var(--ink);
+  font-size: var(--label);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sr3d-names > [hidden] {
+  display: none;
+}
+.sr3d-names > output {
+  z-index: 1;
+  background: var(--base);
+  box-shadow: 0 0 0 1px var(--line);
+  transform: translate(-50%, calc(-100% - 14px));
+}
+.sr3d-names > .before {
+  transform: translate(-100%, -50%);
+}
+.sr3d-names > .selected {
+  background: var(--accent);
+  color: var(--base);
+}
+.sr3d-label[aria-pressed='true'] {
+  color: var(--accent);
+}
 .sr3d-tools {
   display: flex;
   align-items: center;

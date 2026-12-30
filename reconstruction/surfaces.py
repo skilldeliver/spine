@@ -15,6 +15,7 @@ from meshlib import mrmeshnumpy as mrnp
 from meshlib import mrmeshpy as mr
 from nibabel.affines import apply_affine
 from scipy import ndimage as ndi
+from scipy.spatial import cKDTree
 from skimage.measure import marching_cubes
 from workspace import Rejected, check, new_run
 
@@ -152,25 +153,33 @@ def combine(parts):
     )
 
 
-def collisions(root, stats):
-    result = []
-    has_canal = any(part["key"] == "canal-01" for part in stats)
-    for suffix in ["", "-display"]:
-        shapes = []
-        pairs = {}
-        for info in stats:
-            if has_canal and info["key"] == "cord-01":  # The canal envelope includes cord.
+def contacts(meshes):
+    shapes = []
+    pairs = {}
+    for name, mesh in meshes.items():
+        if name == "cord-01" and "canal-01" in meshes:  # The canal envelope includes cord.
+            continue
+        _, obj = measure(mesh)
+        for key, prior, bounds in shapes:
+            if np.any(mesh.bounds[0] > bounds[1]) or np.any(mesh.bounds[1] < bounds[0]):
                 continue
-            mesh = tm.load_mesh(root / (info["key"] + suffix + ".ply"), process=False)
-            _, obj = measure(mesh)
-            for key, prior, bounds in shapes:
-                if np.any(mesh.bounds[0] > bounds[1]) or np.any(mesh.bounds[1] < bounds[0]):
-                    continue
-                count = len(mr.findCollidingTriangles(obj, prior))
-                if count:
-                    pairs[key + "/" + info["key"]] = count
-            shapes.append((info["key"], obj, mesh.bounds))
-        result.append(pairs)
+            count = len(mr.findCollidingTriangles(obj, prior))
+            if count:
+                pairs[key + "/" + name] = count
+        shapes.append((name, obj, mesh.bounds))
+    return pairs
+
+
+def collisions(root, stats):
+    result = [
+        contacts(
+            {
+                info["key"]: tm.load_mesh(root / (info["key"] + suffix + ".ply"), process=False)
+                for info in stats
+            }
+        )
+        for suffix in ("", "-display")
+    ]
     (root / "contacts.json").write_text(
         json.dumps(dict(master=result[0], display=result[1]), indent=2)
     )
@@ -211,16 +220,97 @@ def build_parts(labels, groups, matrix, root):
     for p in stats:
         p["contact"] = p["key"] in touching
     (root / "checks.json").write_text(json.dumps(stats, indent=2, allow_nan=False))
-    return [
-        combine(
-            [
-                tm.load_mesh(root / (p["key"] + "-display.ply"), process=False)
-                for p in stats
-                if p["key"].startswith(group + "-")
-            ]
+    meshes = {
+        p["key"]: tm.load_mesh(root / (p["key"] + "-display.ply"), process=False) for p in stats
+    }
+    return group_layers(meshes, stats), stats
+
+
+def group_layers(meshes, stats):
+    layers = []
+    for group in NAMES:
+        members = [p for p in stats if p["key"].startswith(group + "-")]
+        layer = combine([meshes[p["key"]] for p in members])
+        layer["codes"] = [int(p["label"][0]) for p in members]
+        layers.append(layer)
+    return layers
+
+
+def polish(mask, matrix):
+    """Blur lightly, close cuts at the scan border, then relax without losing volume."""
+    occupied = np.argwhere(mask)
+    lo = np.maximum(0, occupied.min(axis=0) - 6)
+    hi = np.minimum(mask.shape, occupied.max(axis=0) + 7)
+    field = mask[tuple(slice(a, b) for a, b in zip(lo, hi))].astype("float32")
+    soft = ndi.gaussian_filter(field, 0.8 / nib.affines.voxel_sizes(matrix), mode="nearest")
+    # Blurred neighbours sum to at most one, so a level above half keeps them apart.
+    if soft.max() <= 0.52 or soft.min() >= 0.52:
+        return None
+    # An empty layer around the grid puts a flat cap where the scan ends. Openings inside
+    # the scan are part of the prediction and stay open.
+    mesh = extract(np.pad(soft, 1), lo - 1, matrix, 0.52)
+    relaxed = tm.smoothing.filter_taubin(mesh.copy(), lamb=0.5, nu=0.53, iterations=60)
+    return mesh, relaxed.vertices - mesh.vertices
+
+
+def smooth_parts(labels, stats, matrix, root):
+    """Build a separate, better looking copy. Small detached specks can disappear."""
+    drafts = {info["key"]: polish(np.isin(labels, info["label"]), matrix) for info in stats}
+    weights = {key: np.ones(len(draft[0].vertices)) for key, draft in drafts.items() if draft}
+    originals = {
+        info["key"]: tm.load_mesh(root / (info["key"] + ".ply"), process=False) for info in stats
+    }
+    meshes, smoothed, pairs = {}, {}, {}
+    pending = set(drafts)
+    for reach in (1.0, 2.0, 3.0, 5.0, None):
+        for info in stats:
+            key = info["key"]
+            if key not in pending:
+                continue
+            mesh = None
+            if key in weights:
+                mesh = drafts[key][0].copy()
+                mesh.vertices = mesh.vertices + drafts[key][1] * weights[key][:, None]
+                quality = measure(mesh)[0]
+                if (
+                    quality["nonmanifold"]
+                    or quality["crossing_faces"]
+                    or quality["components"] > info["master"]["components"]
+                ):
+                    mesh = None
+            smoothed[key] = mesh is not None
+            # Never trade a broken surface for a smoother one.
+            meshes[key] = mesh or tm.load_mesh(root / (key + "-display.ply"), process=False)
+        pairs = contacts(meshes)
+        pending = {key for pair in pairs for key in pair.split("/")}
+        if not pending or reach is None:
+            break
+        # Relax less where two parts nearly touch. Leave the rest of each part alone.
+        for pair in pairs:
+            first, second = pair.split("/")
+            for key, other in ((first, second), (second, first)):
+                if key in weights:
+                    gap = cKDTree(meshes[other].vertices).query(drafts[key][0].vertices)[0]
+                    weights[key] = np.minimum(weights[key], np.clip((gap - reach) / 1.5, 0, 1))
+    report = {}
+    for info in stats:
+        key = info["key"]
+        original = originals[key]
+        tree = cKDTree(np.vstack((original.vertices, original.triangles_center)))
+        # Caps lie just outside the scan grid and have no original surface to compare with.
+        grid = apply_affine(np.linalg.inv(matrix), meshes[key].vertices)
+        scanned = np.all((grid >= 0) & (grid <= np.array(labels.shape) - 1), axis=1)
+        moved = tree.query(meshes[key].vertices[scanned])[0]
+        report[key] = dict(
+            smoothed=smoothed[key],
+            closed=bool(meshes[key].is_watertight),
+            cut_by_scan_border=info["crop"],
+            components=[info["master"]["components"], int(meshes[key].body_count)],
+            moved_median_mm=float(np.median(moved)),
+            moved_p99_mm=float(np.percentile(moved, 99)),
         )
-        for group in NAMES
-    ]
+    (root / "smooth.json").write_text(json.dumps(dict(parts=report, contacts=pairs), indent=2))
+    return group_layers(meshes, stats)
 
 
 def arrays(layer):
@@ -231,7 +321,8 @@ def arrays(layer):
 
 def review_bones(layer, review=None):
     """Only allow explicit, size-checked exclusions on this exact bone surface."""
-    digest = hashlib.sha256(json.dumps(layer, sort_keys=True).encode()).hexdigest()
+    surface = {key: value for key, value in layer.items() if key != "codes"}
+    digest = hashlib.sha256(json.dumps(surface, sort_keys=True).encode()).hexdigest()
     vertices, faces = arrays(layer)
     edges = np.vstack((faces[:, :2], faces[:, 1:]))
     labels = tm.graph.connected_component_labels(edges, node_count=len(vertices))[faces[:, 0]]
@@ -293,7 +384,7 @@ def viewer_export(layers):
     check(np.isfinite(extent) and extent > 0, "Invalid mesh extent.")
     center = (low + high) / 2
     display = []
-    for vertices, faces in meshes:
+    for layer, (vertices, faces) in zip(layers, meshes, strict=True):
         check(
             16 * (len(vertices) + len(faces)) <= codec.MAX_LAYER_BYTES,
             "A layer exceeds the viewer size limit.",
@@ -304,10 +395,15 @@ def viewer_export(layers):
                 faces=encode(faces, "<u4"),
             )
         )
+        # Label numbers let the viewer name each part. It never displays text from a file.
+        if layer.get("codes"):
+            ends = [stop // 3 for stop in layer["ends"]]
+            display[-1]["parts"] = [list(pair) for pair in zip(layer["codes"], ends, strict=True)]
     return {"format": "spine-model-v1", "layers": display}
 
 
-def export(source, output, exclude=None):
+def export(source, output, exclude=None, smooth=False):
+    check(not (smooth and exclude), "Use --smooth and --exclude in separate runs.")
     labels, linear = codec.read_volume(source)
     image = nib.load(source)
     check(image.header.get_xyzt_units()[0] == "mm", "NIfTI units must be millimetres.")
@@ -325,11 +421,16 @@ def export(source, output, exclude=None):
         check(isinstance(review, dict), "Invalid review file.")
     root = new_run(output)
     np.savetxt(root / "ras-from-mesh.txt", image.affine @ np.linalg.inv(matrix))
-    layers = build_parts(labels, groups, matrix, root)
+    layers, stats = build_parts(labels, groups, matrix, root)
     report = review_bones(layers[0], review)
     (root / "bone-review.json").write_text(json.dumps(report, indent=2))
     result = viewer_export(layers)
     (root / "model.spine-model.json").write_text(json.dumps(result, separators=(",", ":")))
+    if smooth:
+        result = viewer_export(smooth_parts(labels, stats, matrix, root))
+        (root / "model-smooth.spine-model.json").write_text(
+            json.dumps(result, separators=(",", ":"))
+        )
 
 
 if __name__ == "__main__":
@@ -337,10 +438,13 @@ if __name__ == "__main__":
     cli.add_argument("source", type=Path, help="Two-stage integer label volume in mm")
     cli.add_argument("output", type=Path, help="New directory outside version control")
     cli.add_argument("--exclude", type=Path, help="Optional reviewed bone exclusions")
+    cli.add_argument(
+        "--smooth", action="store_true", help="Also write a smoother copy for display"
+    )
     args = cli.parse_args()
     os.umask(0o077)
     try:
-        export(args.source, args.output, args.exclude)
+        export(args.source, args.output, args.exclude, args.smooth)
     except Rejected as error:
         sys.exit(str(error))
     except Exception:

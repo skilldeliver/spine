@@ -155,6 +155,44 @@ async function test(page) {
   assert.equal(await $('#tab-images').count(), 0)
   assert.equal(await $('.sr3d-toggles button:visible').count(), 1)
   assert.equal(await $('.sr3d-recall').count(), 0)
+  assert.equal(await $('.sr3d-label').isVisible(), false)
+  await open()
+  for (const parts of [[], [[11, 2]], [[0, 1]], [['C1', 1]]]) {
+    await $('#file').setInputFiles(
+      file({ format: 'spine-model-v1', layers: [{ ...triangle, parts }, empty, empty, empty] }),
+    )
+    await $('.dialog-error').waitFor({ state: 'visible' })
+    await click('dialog .cancel')
+    await open()
+  }
+  await $('#file').setInputFiles(
+    file({
+      format: 'spine-model-v1',
+      layers: [{ ...triangle, parts: [[11, 1]] }, empty, empty, empty],
+    }),
+  )
+  await drawn('.sr3d-stage canvas')
+  const stage = await $('.sr3d-stage canvas').boundingBox()
+  const [cx, cy] = [stage.x + stage.width / 2, stage.y + stage.height / 2]
+  await page.mouse.move(cx, cy)
+  await $('.sr3d-names output').waitFor({ state: 'visible' })
+  assert.equal(await $('.sr3d-names output').innerText(), 'Vertebra C1')
+  await page.mouse.move(stage.x + 5, stage.y + 5)
+  await $('.sr3d-names output').waitFor({ state: 'hidden' })
+  assert.equal(await $('.sr3d-names span:visible').count(), 0)
+  await page.mouse.click(cx, cy)
+  await $('.sr3d-names .selected').waitFor({ state: 'visible' })
+  assert.equal(await $('.sr3d-names .selected').innerText(), 'C1')
+  // The label sits beside the triangle, with its line ending on the surface.
+  const tag = await $('.sr3d-names .selected').boundingBox()
+  const dot = await $('.sr3d-names circle').boundingBox()
+  assert.ok(tag.x > dot.x + dot.width && dot.x > stage.x)
+  await page.mouse.click(cx, cy)
+  await $('.sr3d-names .selected').waitFor({ state: 'hidden' })
+  await click('.sr3d-label')
+  await $('.sr3d-names span:visible').waitFor()
+  await click('.sr3d-views button:nth-child(1)')
+  assert.equal(await $('.sr3d-label').getAttribute('aria-pressed'), 'true')
   await open()
   await click('.demo-return')
   await drawn('.scan')

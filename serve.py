@@ -10,7 +10,7 @@ WEB = Path(__file__).resolve().parent / "web"
 ASSETS = frozenset("""
     index.html logo.svg app.css ui.css model.css fonts/dm-sans.woff2
     app.js pane.js ui.js icons.js demo.js demo-model.js import.js
-    model.js model-controls.js model-gpu.js
+    model.js model-controls.js model-gpu.js model-names.js
 """.split())
 
 

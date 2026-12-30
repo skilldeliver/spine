@@ -21,7 +21,7 @@ python3 serve.py
 On Windows, run `py -3 serve.py`. The viewer opens at [127.0.0.1:8791](http://127.0.0.1:8791/). If the port is busy, add `--port 9000`. Keep the terminal open while using Spine. Press Ctrl+C to stop the server.
 
 - **Images** — Press Space to play or pause. Choose **Compare**, click a pane, then select a series. Use **Window** to adjust contrast.
-- **3D model** — Drag to rotate, scroll to zoom and Shift-drag to pan. Try hiding the vertebrae or adjusting layer opacity. Saved views last until you reload or open another file.
+- **3D model** — Drag to rotate, scroll to zoom and Shift-drag to pan. Try hiding the vertebrae or adjusting layer opacity. In models from the reconstruction pipeline, point at a part to see its name, click to keep the label, or choose **Show names** to list all vertebrae beside the model. Saved views last until you reload or open another file.
 - **Help** — Select **?** for shortcuts. The toolbar also switches between English and German.
 
 ## Open your own files
@@ -66,6 +66,13 @@ python tools/convert_dicom.py ../private/series ../private/images.spine-study.js
 ```
 
 Use classic, uncompressed, single-frame MR DICOM files from one study. The reader checks for a consistent, nonempty patient ID and omits it from the export. It skips `.DS_Store` and `Thumbs.db`. Move other unrelated files out of the folder.
+
+Some scanners and hospital CDs store a whole series in one Enhanced (multi-frame) file. Split those first, then convert the new folder. The splitter ignores other files on the CD and leaves out names, IDs and dates. For 3D reconstruction, use one of the series folders it creates.
+
+```sh
+python tools/split_enhanced.py ../private/cd ../private/slices
+python tools/convert_dicom.py ../private/slices ../private/images.spine-study.json
+```
 
 <details>
 <summary>Supported DICOM formats and limits</summary>
